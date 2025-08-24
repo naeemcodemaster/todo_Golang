@@ -1,122 +1,147 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/joho/godotenv"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // Todo Struct
-type Todo struct {
-	ID        int    `json:"id"`
-	Completed bool   `json:"completed"`
-	Body      string `json:"body"`
+type TodoProp struct {
+	ID        primitive.ObjectID `json:"_id,omitempty" bson:"_id,omitempty"`
+	Completed bool               `json:"completed" bson:"completed"`
+	Body      string             `json:"body" bson:"body"`
 }
+
+var collection *mongo.Collection
 
 func main() {
 	fmt.Println("Hello, World")
+
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatal("Error loading .env file")
+	}
+
+	MONGO_URI := os.Getenv("MONGO_URI")
+
+	fmt.Println("MONGO_URI:", MONGO_URI)
+
+	clientOptions := options.Client().ApplyURI(MONGO_URI)
+	client, err := mongo.Connect(context.Background(), clientOptions)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = client.Ping(context.Background(), nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	defer client.Disconnect(context.Background())
+
+	fmt.Println("Connected to MongoDB!")
+
+	collection = client.Database("go_todo").Collection("todos")
+	fmt.Println("Collection instance created!")
+
 	app := fiber.New()
 
-	// Setup env variables get here
-	err := godotenv.Load(".env")
-	if err != nil {
-		log.Fatalf("Error loading .env file")
-	}
+	app.Get("/api/todos", getTodos)
+	app.Post("/api/todos", createTodo)
+	app.Put("/api/todos/:id", updateTodo)
+	app.Delete("/api/todos/:id", deleteTodo)
+
 	PORT := os.Getenv("PORT")
+	if PORT == "" {
+		PORT = "4000"
+	}
+	log.Fatal(app.Listen("0.0.0.0:" + PORT))
 
-	// Initialized Todo struct
-	todos := []Todo{}
+	fmt.Println("Server is running on port", PORT)
 
-	app.Get("/", func(c *fiber.Ctx) error {
-		return c.Status(200).JSON(fiber.Map{
-			"message": "Hello, World!",
-		})
-	})
+}
 
-	// get Todos
-	app.Get("/api/alltodos", func(c *fiber.Ctx) error {
-		return c.Status(200).JSON(todos)
-	})
+func getTodos(c *fiber.Ctx) error {
+	var todos []TodoProp
 
-	// Create todo (POST Endpoint)
-	app.Post("/api/todos", func(c *fiber.Ctx) error {
-		todo := &Todo{} // {id:0, completed:false, body:""}
-		if err := c.BodyParser(todo); err != nil {
-			return err
+	cursor, err := collection.Find(context.Background(), nil)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer cursor.Close(context.Background())
+
+	for cursor.Next(context.Background()) {
+		var todo TodoProp
+		if err := cursor.Decode(&todo); err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 		}
+		todos = append(todos, todo)
+	}
 
-		if todo.ID == 0 {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "ID is required",
-			})
+	if err := cursor.Err(); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 
-		}
+	return c.JSON(todos)
+}
 
-		if todo.Body == "" {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "Body is required",
-			})
-		}
+func createTodo(c *fiber.Ctx) error {
+	var todo = new(TodoProp)
+	if err := c.BodyParser(todo); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot parse JSON"})
+	}
 
-		todos = append(todos, *todo)
-		return c.Status(201).JSON(todo)
-	})
+	insertedReslut, err := collection.InsertOne(context.Background(), todo)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 
-	// Update a todo (PUT Endpoint)
-	app.Put("/api/todos/:id", func(c *fiber.Ctx) error {
-		id, err := c.ParamsInt("id")
-		if err != nil {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "Invalid ID",
-			})
-		}
+	todo.ID = insertedReslut.InsertedID.(primitive.ObjectID)
 
-		todo := &Todo{}
-		if err := c.BodyParser(todo); err != nil {
-			return err
-		}
+	return c.Status(fiber.StatusCreated).JSON(todo)
+}
 
-		// Find the todo by ID
-		for i, t := range todos {
-			if t.ID == id {
-				todos[i] = *todo
-				return c.Status(200).JSON(todo)
-			}
-		}
+func updateTodo(c *fiber.Ctx) error {
+	var todo TodoProp
+	if err := c.BodyParser(&todo); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot parse JSON"})
+	}
 
-		return c.Status(404).JSON(fiber.Map{
-			"error": "Todo not found",
-		})
-	})
+	id := c.Params("id")
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid ID"})
+	}
 
-	//delete todo
-	app.Delete("/api/todos/:id", func(c *fiber.Ctx) error {
-		id, err := c.ParamsInt("id")
-		if err != nil {
-			return c.Status(400).JSON(fiber.Map{
-				"error": "Invalid ID",
-			})
-		}
+	_, err = collection.UpdateOne(context.Background(), bson.M{"_id": objectID}, bson.M{"$set": todo})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 
-		// Find the todo by ID
-		for i, t := range todos {
-			if t.ID == id {
+	return c.JSON(todo)
+}
 
-				// how this works
-				// We create a new slice that excludes the todo we want to delete
+func deleteTodo(c *fiber.Ctx) error {
+	id := c.Params("id")
 
-				todos = append(todos[:i], todos[i+1:]...)
-				return c.Status(204).JSON(nil)
-			}
-		}
+	objectID, err := primitive.ObjectIDFromHex(id)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid ID"})
+	}
 
-		return c.Status(404).JSON(fiber.Map{
-			"error": "Todo not found",
-		})
-	})
+	_, err = collection.DeleteOne(context.Background(), bson.M{"_id": objectID})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 
-	log.Fatal(app.Listen(":" + PORT))
+	return c.SendStatus(fiber.StatusNoContent)
 }
