@@ -1,0 +1,17 @@
+# Ignore all files based on Go project
+*.exe
+*.test
+*.out
+
+.env
+node_modules/
+
+go.work
+go.work.sum
+
+
+/storage
+
+/config
+
+Notes.txt

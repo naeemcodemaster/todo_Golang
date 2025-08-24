@@ -1,0 +1,9 @@
+root = "." # This is the root directory
+tmp_dir = "tmp" # This is the temporary directory
+
+[build] # Build configuration
+  cmd = "go build -o ./tmp/main ."
+  bin = "tmp/main"
+  include_ext = ["go"]
+  exclude_dir = ["tmp", "client"]
+  ignore = ["tmp/*"] # Specifies the files to ignore during the build
